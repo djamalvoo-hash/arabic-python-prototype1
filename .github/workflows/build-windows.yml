@@ -1,0 +1,108 @@
+name: بناء Python بالعربية الكامل لويندوز
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: بناء المفسّر المعرّب واختباره
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+
+    steps:
+      - name: جلب ملفات المستودع
+        uses: actions/checkout@v4
+
+      - name: تجهيز Python لبناء المحلّل
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: تنزيل مصدر CPython 3.12.7 وفكّه
+        shell: pwsh
+        run: |
+          $url = "https://www.python.org/ftp/python/3.12.7/Python-3.12.7.tgz"
+          Invoke-WebRequest -Uri $url -OutFile "Python-3.12.7.tgz"
+          tar -xzf "Python-3.12.7.tgz"
+          if (-not (Test-Path "Python-3.12.7\Grammar\python.gram")) {
+            throw "لم يتم فك مصدر CPython كما هو متوقع"
+          }
+
+      - name: تطبيق التعديل العربي الأصلي
+        shell: pwsh
+        run: |
+          python patch_cpython_arabic_full.py .\Python-3.12.7
+          if ($LASTEXITCODE -ne 0) { throw "فشل ملف التعديل العربي" }
+
+      - name: بناء مفسّر ويندوز 64 بت
+        shell: cmd
+        working-directory: Python-3.12.7
+        run: PCbuild\build.bat -p x64 -c Release
+
+      - name: اختبار التعريب الكامل بالمفسّر المبني
+        shell: pwsh
+        run: |
+          chcp 65001 | Out-Null
+          & ".\Python-3.12.7\PCbuild\amd64\python.exe" ".\اختبار_شامل.py"
+          if ($LASTEXITCODE -ne 0) { throw "فشل اختبار التعريب الكامل" }
+
+      - name: تجهيز مجلد مستقل لويندوز
+        shell: pwsh
+        run: |
+          $build = "Python-3.12.7\PCbuild\amd64"
+          $dist = "dist\ArabicPython"
+          New-Item -ItemType Directory -Force -Path "$dist\DLLs" | Out-Null
+
+          Copy-Item "$build\python.exe" $dist
+          if (Test-Path "$build\pythonw.exe") {
+            Copy-Item "$build\pythonw.exe" $dist
+          }
+          Copy-Item "$build\python312.dll" $dist
+          if (Test-Path "$build\python3.dll") {
+            Copy-Item "$build\python3.dll" $dist
+          }
+          Get-ChildItem $build -Filter "vcruntime*.dll" | Copy-Item -Destination $dist
+
+          # وحدات الامتداد ومكتباتها التابعة في DLLs كما في تثبيت ويندوز المعتاد.
+          Get-ChildItem $build -Filter "*.pyd" | Copy-Item -Destination "$dist\DLLs"
+          Get-ChildItem $build -Filter "*.dll" |
+            Where-Object { $_.Name -notin @("python312.dll", "python3.dll") -and $_.Name -notlike "vcruntime*.dll" } |
+            Copy-Item -Destination "$dist\DLLs"
+
+          Copy-Item "Python-3.12.7\Lib" "$dist\Lib" -Recurse
+          if (Test-Path "$dist\Lib\test") {
+            Remove-Item "$dist\Lib\test" -Recurse -Force
+          }
+          Get-ChildItem $dist -Directory -Recurse -Filter "__pycache__" |
+            Remove-Item -Recurse -Force
+
+          Copy-Item ".\اختبار_شامل.py" $dist
+          if (Test-Path ".\README-WINDOWS.md") {
+            Copy-Item ".\README-WINDOWS.md" $dist
+          }
+
+      - name: اختبار المجلد المستقل قبل ضغطه
+        shell: pwsh
+        working-directory: dist/ArabicPython
+        run: |
+          chcp 65001 | Out-Null
+          & ".\python.exe" ".\اختبار_شامل.py"
+          if ($LASTEXITCODE -ne 0) { throw "فشل اختبار المجلد المستقل" }
+
+      - name: ضغط النتيجة
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\ArabicPython" -DestinationPath "ArabicPython-Windows.zip" -Force
+
+      - name: رفع النتيجة للتنزيل
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArabicPython-Windows
+          path: ArabicPython-Windows.zip
+          if-no-files-found: error
